@@ -39,6 +39,7 @@
   const WK = ["same", "diff", "shape", "size"];
 
   // 種類。ask＝1段目でそろえるメーター（RFV は3つ全部。そろわないときは「そろわない」が答え）。gen＝作り方。sz＝人数（eq 同じ・ne ちがう）
+  const FRESH_FROM = "2026-12-24"; // この日から、上級の種類を足して前の日と重ならないよう回して選ぶ（過去の日の問題は変えない）
   const KDEF = [
     { id: "rf", lv: 0, ask: "RF", gen: "pair", sz: "eq", name: "合格率と見逃し率", em: "⚖" },
     { id: "rv", lv: 0, ask: "RV", gen: "pair", sz: "eq", name: "合格率と当たり率", em: "🎯" },
@@ -52,6 +53,10 @@
     { id: "shape", lv: 2, ask: "RFV", gen: "shape", sz: "ne", name: "3つ全部・分かれ方のちがう組", em: "〰" },
     { id: "close", lv: 2, ask: "RFV", gen: "close", sz: "ne", name: "3つ全部・割合が少しちがう組", em: "↕" },
     { id: "same2", lv: 2, ask: "RFV", gen: "same", sz: "ne", name: "3つ全部・人数ちがいで割合が同じ組", em: "🟰" },
+    // 2026-12-24 から出す種類（since）。2組の人数が同じで、点で完全に分かれる・分かれ方がちがう・割合が少しちがう組。答えは作り方でなく全探索（solve）で決まる
+    { id: "perfq", lv: 2, ask: "RFV", gen: "perf", sz: "eq", name: "3つ全部・人数が同じで点で完全に分かれる組", em: "✂", since: FRESH_FROM },
+    { id: "shapeq", lv: 2, ask: "RFV", gen: "shape", sz: "eq", name: "3つ全部・人数が同じで分かれ方のちがう組", em: "〰", since: FRESH_FROM },
+    { id: "closeq", lv: 2, ask: "RFV", gen: "close", sz: "eq", name: "3つ全部・人数が同じで割合が少しちがう組", em: "↕", since: FRESH_FROM },
   ];
 
   // 場面（問いの言い方）。試験・組・人はすべて架空
@@ -163,7 +168,7 @@
 
   const BY = Object.fromEntries(KDEF.map((k) => [k.id, k]));
   const KINDS = KDEF;
-  const kindsOf = (lv) => KDEF.filter((k) => k.lv === lv).map((k) => k.id);
+  const kindsOf = (lv, date) => KDEF.filter((k) => k.lv === lv && (!date || !k.since || k.since <= date)).map((k) => k.id);
 
   // 1問を作る。tag は「種類|種」（例 "rf|2026-11-27:d0"）。同じ tag ならいつも同じ点数
   function make(tag) {
@@ -171,7 +176,7 @@
     if (!k) return null;
     const R = rng(seedOf(tag)), si = ri(R, 0, SCENES.length - 1);
     let P = null;
-    for (let tr = 0; tr < 40 && !P; tr++) {
+    for (let tr = 0; tr < 400 && !P; tr++) { // 400: 人数が同じ「分かれ方のちがう組」は40回では作れない種があった（過去の日の問題は40回以内に作れたので変わらない）
       const [nA, nB] = SIZES[k.sz][ri(R, 0, SIZES[k.sz].length - 1)];
       let gen = k.gen, pr;
       if (gen === "pair") gen = R() < 0.35 ? "same" : "diff"; // 2つをそろえる問題は、3つもそろう組（割合が同じ）と、そろわない組（割合がちがう）をまぜる
@@ -208,14 +213,20 @@
   }
   const keyOf = (P) => `${P.kind}:${P.A.cnt.flat().join("")}:${P.B.cnt.flat().join("")}`;
 
+  // part:hardPick:begin（shared-workflows の template/parts/data/hardPick.js の写し。ここでは直さない。node scripts/sync-template.mjs で写す）
+  function hardPick(date, pool, extra, n) { const ord = (a) => a.slice().sort((x, y) => seedOf("hard-order:" + x) - seedOf("hard-order:" + y)), p = ord(pool), e = ord(extra || []); while (p.length < 2 * n && e.length) p.push(e.shift()); const s = (Math.floor(Date.parse(date) / 864e5) * n) % p.length; return Array.from({ length: Math.min(n, p.length) }, (_, i) => p[(s + i) % p.length]); }
+  // part:hardPick:end
+  // 上級が前の日の上級と同じ種類 74%（むずかしい4種類から3つ）。2026-12-24 から、むずかしい7種類を回して選ぶ。今日のむずかしい1問は上級の3種類のほかから
+  const hardWin = (date) => hardPick(date, kindsOf(2, date), kindsOf(1, date), 3);
   function dailyTags(date) {
     const R = rng(seedOf("day:" + date)), out = [];
-    for (const lv of [0, 1]) for (const id of pickN(R, kindsOf(lv), 2)) out.push(id);
-    out.push(pickN(R, kindsOf(2), 1)[0]);
+    for (const lv of [0, 1]) for (const id of pickN(R, kindsOf(lv, date), 2)) out.push(id);
+    out.push(pickN(R, date >= FRESH_FROM ? kindsOf(2, date).filter((x) => !hardWin(date).includes(x)) : kindsOf(2, date), 1)[0]);
     return out.map((id, i) => `${id}|${date}:d${i}`);
   }
   function hardTags(date) {
-    const dh = dailyTags(date)[4].split("|")[0], R = rng(seedOf("hard:" + date)), ps = pickN(R, kindsOf(2).filter((x) => x !== dh), 3);
+    if (date >= FRESH_FROM) return hardWin(date).map((id, i) => `${id}|${date}:h${i}`);
+    const dh = dailyTags(date)[4].split("|")[0], R = rng(seedOf("hard:" + date)), ps = pickN(R, kindsOf(2, date).filter((x) => x !== dh), 3);
     return ps.map((id, i) => `${id}|${date}:h${i}`);
   }
 
